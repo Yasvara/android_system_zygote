@@ -79,12 +79,21 @@ pub(crate) fn re_initialize(
             .expect("Failed to store additive capabilities");
     }
 
-    // Drop capabilities bounding set if requested
+    // Drop capabilities bounding set if requested.  Capabilities that are newer
+    // than the running kernel (e.g. CAP_PERFMON, CAP_BPF and
+    // CAP_CHECKPOINT_RESTORE before Linux 5.8) make PR_CAPBSET_READ fail with
+    // EINVAL.  Such capabilities can never be in the bounding set, so there is
+    // nothing to drop; this matches DropCapabilitiesBoundingSet() in the Java
+    // zygote, which stops at the first capability the kernel rejects.
     if let Some(cap_bound) = spawn_params.cap_bound {
         for flag in cap_bound.complement().iter() {
             let cap = Capability::try_from(flag.bits().trailing_zeros()).unwrap();
-            if cap::cap_within_bound(cap).expect("Failed to check capability bound") {
-                cap::cap_drop_bound(cap).expect("Failed to drop capability bound");
+            match cap::cap_within_bound(cap) {
+                Ok(true) => cap::cap_drop_bound(cap).expect("Failed to drop capability bound"),
+                Ok(false) => {}
+                Err(cap::CapabilityError::GetCapBoundFailure(errno))
+                    if errno as i32 == libc::EINVAL => {}
+                Err(err) => panic!("Failed to check capability bound: {err:?}"),
             }
         }
     }
